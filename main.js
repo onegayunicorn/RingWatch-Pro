@@ -1,475 +1,369 @@
-const t = (key, values) => window.miniappI18n?.t(key, values) ?? key;
+import { initI18n, t } from './i18n.js';
+import { createStorage } from './storage.js';
+import { createGitHubUI } from './github-ui.js';
+import { createBluetooth } from './bluetooth.js';
+import { sanitizeRecords, createRecord, filterRecordsByRange, latestByMetric } from './telemetry.js';
+import { createIntegrationsUI } from './integrations-ui.js';
+import { createDevicesUI } from './devices-ui.js';
+import { createChartsUI } from './charts-ui.js';
+import { createSessionsUI } from './sessions.js';
+import { createIntegrationLab } from './integration-lab.js';
+import { createExporter } from './export.js';
+import { createPwa } from './pwa.js';
+
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
-const storage = window.miniappsAI?.storage;
-const STORE_KEY = 'ringwatch-live-state';
-const GITHUB_FILES = ['index.html', 'main.js', 'styles.css', 'manifest.webmanifest', 'service-worker.js', 'locales/en.json', 'miniapp.i18n.json'];
-const BLE_UUID = {
-  heartRate: '0000180d-0000-1000-8000-00805f9b34fb',
-  userData: '0000181c-0000-1000-8000-00805f9b34fb',
-  hid: '00001812-0000-1000-8000-00805f9b34fb',
-  vendorFef5: '0000fef5-0000-1000-8000-00805f9b34fb',
-  vendor56ff: '000056ff-0000-1000-8000-00805f9b34fb',
-};
-const KNOWN_CHARACTERISTICS = {
-  '00002a00-0000-1000-8000-00805f9b34fb': 'Device Name',
-  '00002a05-0000-1000-8000-00805f9b34fb': 'Service Changed',
-  '00002a37-0000-1000-8000-00805f9b34fb': 'Heart Rate Measurement',
-  '00002a38-0000-1000-8000-00805f9b34fb': 'Body Sensor Location',
-  '00002a39-0000-1000-8000-00805f9b34fb': 'Heart Rate Control Point',
-  '00002a4a-0000-1000-8000-00805f9b34fb': 'HID Information',
-  '00002a4b-0000-1000-8000-00805f9b34fb': 'Report Map',
-  '00002a4c-0000-1000-8000-00805f9b34fb': 'HID Control Point',
-  '00002a4d-0000-1000-8000-00805f9b34fb': 'HID Report',
-  '00002a4e-0000-1000-8000-00805f9b34fb': 'Protocol Mode',
-};
-
+const storage = createStorage('ringwatch-live-state');
+const labStorage = createStorage('ringwatch-integration-lab');
+const PAGES = ['dashboard', 'devices', 'sessions', 'health', 'analytics', 'integrations', 'lab', 'github', 'settings'];
 const state = {
-  connected: false,
-  deviceName: '',
-  deviceId: '',
-  firmware: '',
-  battery: null,
-  signal: null,
-  heart: null,
-  steps: null,
-  sleep: null,
-  spo2: null,
-  motion: null,
-  motionEnabled: false,
-  locationEnabled: false,
-  lastSync: null,
-  records: [],
-  capabilities: [],
-  bleDevice: null,
-  bleServer: null,
-  heartCharacteristic: null,
-  heartControlPoint: null,
-  gattSnapshot: [],
-  vendorNotifications: [],
-  deviceProfile: 'unknown',
-  motionListener: null,
-  locationWatch: null,
-  lastMotionRecord: 0,
-  githubToken: '',
-  githubUser: null,
-  githubRepo: 'onegayunicorn/RingWatch-Pro',
-  githubBranch: 'main',
+  connected: false, bleBusy: false, deviceName: '', deviceId: '', firmware: '',
+  battery: null, signal: null, heart: null, motion: null, motionEnabled: false,
+  locationEnabled: false, locationWatch: null, lastSync: null, records: [],
+  capabilities: [], bleDevice: null, bleServer: null, heartCharacteristic: null,
+  heartControlPoint: null, gattSnapshot: [], vendorNotifications: [], deviceProfile: 'unknown',
+  lastMotionRecord: 0, recordSequence: 0, healthRange: 'today', analyticsRange: '7d', hostPilot: null,
 };
 
 const metrics = [
-  { id: 'heart_rate', label: 'metrics.heartRate', get: () => state.heart, unit: 'metrics.bpm', quality: 'quality.raw', source: 'metrics.sourceBle' },
-  { id: 'steps', label: 'metrics.steps', get: () => state.steps, unit: 'metrics.stepsUnit', quality: 'quality.vendor', source: 'metrics.sourceBle' },
-  { id: 'sleep_duration', label: 'metrics.sleep', get: () => state.sleep, unit: 'metrics.lastNight', quality: 'quality.vendor', source: 'metrics.sourceBle' },
-  { id: 'blood_oxygen', label: 'metrics.oxygen', get: () => state.spo2, unit: 'metrics.percent', quality: 'quality.raw', source: 'metrics.sourceBle' },
-  { id: 'motion_intensity', label: 'metrics.motion', get: () => state.motion, unit: 'metrics.motionUnit', quality: 'quality.raw', source: 'metrics.sourcePhone' },
-  { id: 'battery', label: 'metrics.battery', get: () => state.battery, unit: 'metrics.percent', quality: 'quality.raw', source: 'metrics.sourceBle' },
+  { id: 'heart_rate', label: 'metrics.heartRate', get: () => state.heart, unit: 'metrics.bpm', source: 'metrics.sourceBle' },
+  { id: 'steps', label: 'metrics.steps', get: () => null, unit: 'metrics.stepsUnit', source: 'metrics.sourceBle' },
+  { id: 'sleep_duration', label: 'metrics.sleep', get: () => null, unit: 'metrics.hours', source: 'metrics.sourceBle' },
+  { id: 'blood_oxygen', label: 'metrics.oxygen', get: () => null, unit: 'metrics.percent', source: 'metrics.sourceBle' },
+  { id: 'motion_intensity', label: 'metrics.motion', get: () => state.motion, unit: 'metrics.motionUnit', source: 'metrics.sourcePhoneDerived' },
+  { id: 'battery', label: 'metrics.battery', get: () => state.battery, unit: 'metrics.percent', source: 'metrics.sourceBle' },
 ];
 
 function escapeHTML(value) {
   return String(value ?? '').replace(/[&<>'"]/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[character]);
 }
-
-function safeParse(raw, fallback) {
-  try { return raw ? JSON.parse(raw) : fallback; } catch { return fallback; }
-}
-
-async function loadState() {
-  if (!storage) return;
-  try {
-    const saved = safeParse(await storage.getItem(STORE_KEY), null);
-    if (!saved || typeof saved !== 'object') return;
-    Object.assign(state, saved, { lastSync: saved.lastSync ? new Date(saved.lastSync) : null });
-    state.records = Array.isArray(saved.records) ? saved.records.slice(-500) : [];
-    state.githubToken = '';
-  } catch { showToast(t('errors.storageRead')); }
-}
-
-async function saveState() {
-  if (!storage) return;
-  try {
-    await storage.setItem(STORE_KEY, JSON.stringify({
-      connected: false,
-      deviceName: state.deviceName,
-      deviceId: state.deviceId,
-      firmware: state.firmware,
-      motionEnabled: state.motionEnabled,
-      locationEnabled: state.locationEnabled,
-      records: state.records.slice(-500),
-      lastSync: state.lastSync,
-    }));
-  } catch { showToast(t('errors.storageWrite')); }
-}
-
+function safeParse(raw) { try { return raw ? JSON.parse(raw) : null; } catch { return null; } }
 function showToast(message) {
   const toast = $('#toast');
   if (!toast) return;
   toast.textContent = message;
   toast.classList.add('show');
-  window.clearTimeout(showToast.timer);
-  showToast.timer = window.setTimeout(() => toast.classList.remove('show'), 3200);
+  clearTimeout(showToast.timer);
+  showToast.timer = setTimeout(() => toast.classList.remove('show'), 3600);
 }
-
-function setPage(page) {
-  const target = page || 'dashboard';
-  $$('.page').forEach((item) => item.classList.toggle('active', item.dataset.page === target));
-  $$('[data-page-target]').forEach((item) => item.classList.toggle('active', item.dataset.pageTarget === target));
-  window.location.hash = target;
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+function setText(selector, value) {
+  const element = $(selector);
+  if (!element) return;
+  element.removeAttribute('data-i18n');
+  element.textContent = value;
 }
-
 function valueText(value, unitKey) {
-  if (value === null || value === undefined || value === '') return t('metrics.unavailable');
-  if (typeof value === 'number') return `${Number.isInteger(value) ? value : value.toFixed(1)} ${t(unitKey)}`;
-  return `${value} ${t(unitKey)}`;
+  if (!Number.isFinite(value)) return '—';
+  return `${Number.isInteger(value) ? value : value.toFixed(1)} ${t(unitKey)}`;
 }
-
-function renderMetricCard(metric) {
-  const value = metric.get();
-  const available = value !== null && value !== undefined && value !== '';
-  return `<article class="metric-card card"><p class="eyebrow">${t(metric.label)}</p><h3 class="metric-value">${available ? escapeHTML(valueText(value, metric.unit)) : '—'}</h3><div class="metric-meta"><span>${available ? t(metric.source) : t('metrics.noSource')}</span><span class="quality ${metric.quality.includes('vendor') ? 'estimated' : metric.quality.includes('derived') ? 'derived' : 'raw'}">${t(available ? metric.quality : 'quality.unavailable')}</span></div></article>`;
-}
-
-function renderMetrics() {
-  const markup = metrics.map(renderMetricCard).join('');
-  $('#dashboardMetrics').innerHTML = markup;
-  $('#healthMetrics').innerHTML = markup;
-  $('#heroHeart').textContent = state.heart === null ? '—' : String(state.heart);
-  $('#heroBattery').textContent = state.battery === null ? '—' : `${state.battery}%`;
-  $('#heroSignal').textContent = state.signal === null ? t('metrics.unavailable') : `${state.signal} dBm`;
-  $('#heroFirmware').textContent = state.firmware || '—';
-  $('#lastSync').textContent = state.lastSync ? relativeTime(state.lastSync) : '—';
-  $('#recordCount').textContent = String(state.records.length);
-  $('#storageMeter').style.width = `${Math.min(100, state.records.length / 5)}%`;
-}
-
 function relativeTime(date) {
   const seconds = Math.max(0, Math.round((Date.now() - new Date(date).getTime()) / 1000));
   if (seconds < 12) return t('common.justNow');
   if (seconds < 60) return t('common.secondsAgo', { count: seconds });
-  return t('common.minutesAgo', { count: Math.round(seconds / 60) });
+  if (seconds < 3600) return t('common.minutesAgo', { count: Math.round(seconds / 60) });
+  return t('common.hoursAgo', { count: Math.round(seconds / 3600) });
 }
 
-function setLiveStatus() {
-  const live = state.connected;
-  $('#liveLabel').textContent = live ? t('common.deviceLive') : t('common.noDevice');
-  $('#liveDot').className = `status-dot${live ? ' online' : ''}`;
-  $('#connectionChip').className = `status-chip ${live ? 'connected' : 'neutral'}`;
-  $('#connectionChip').textContent = t(live ? 'devices.connected' : 'devices.notConnected');
-  $('#primaryDeviceName').textContent = state.deviceName || t('devices.noDevice');
-  $('#deviceState').textContent = t(live ? 'devices.connectedReading' : 'devices.awaitingConnection');
-  $('#sensorStatus').textContent = state.motionEnabled ? t('common.allowed') : t('common.notRequested');
+async function loadState() {
+  try {
+    const raw = await storage.getItem();
+    const saved = safeParse(raw);
+    if (raw && !saved) throw new Error('invalid-saved-state');
+    if (!saved || typeof saved !== 'object') return;
+    state.deviceName = typeof saved.deviceName === 'string' ? saved.deviceName.slice(0, 120) : '';
+    state.deviceId = typeof saved.deviceId === 'string' ? saved.deviceId.slice(0, 120) : '';
+    state.records = sanitizeRecords(saved.records);
+    state.recordSequence = state.records.reduce((maximum, record) => {
+      const suffix = Number(String(record.id).split('_').at(-1));
+      return Number.isFinite(suffix) ? Math.max(maximum, suffix) : maximum;
+    }, state.records.length);
+    const sync = Date.parse(saved.lastSync);
+    state.lastSync = Number.isFinite(sync) ? new Date(sync) : null;
+  } catch { showToast(t('errors.storageRead')); }
 }
 
-function renderDevices() {
-  setLiveStatus();
-  const deviceMarkup = state.deviceName ? `<article class="device-card card"><div class="device-summary"><div class="ring-illustration"><span></span></div><div><p class="eyebrow">${t('devices.primary')}</p><h3>${escapeHTML(state.deviceName)}</h3><p>${t('devices.bleDevice')} · ${state.connected ? t('devices.connected') : t('devices.disconnected')}</p></div></div><div class="device-stats"><div><span>${t('devices.status')}</span><b>${t(state.connected ? 'devices.connected' : 'devices.disconnected')}</b></div><div><span>${t('devices.battery')}</span><b>${state.battery === null ? '—' : `${state.battery}%`}</b></div><div><span>${t('devices.lastSync')}</span><b>${state.lastSync ? relativeTime(state.lastSync) : '—'}</b></div></div><div class="device-actions"><button class="outline-button" data-device-action="sync">${t('devices.sync')}</button><button class="outline-button" data-device-action="inspect">${t('devices.inspect')}</button>${state.connected ? `<button class="outline-button" data-device-action="disconnect">${t('devices.disconnect')}</button>` : ''}</div></article>` : `<article class="empty-state card"><div class="empty-icon">BLE</div><h3>${t('devices.noDevice')}</h3><p>${t('devices.noDeviceCopy')}</p><button class="primary-button" data-device-action="scan">${t('devices.scan')}</button></article>`;
-  $('#deviceList').innerHTML = deviceMarkup;
-  const bluetoothState = !navigator.bluetooth ? 'common.unavailable' : state.connected ? 'common.active' : 'common.available';
-  const bluetoothClass = bluetoothState === 'common.unavailable' ? 'warning' : state.connected ? 'connected' : 'neutral';
-  const capabilities = [
-    ['devices.bluetooth', 'devices.bluetoothCopy', bluetoothState, bluetoothClass],
-    ['devices.batteryCapability', 'devices.batteryCapabilityCopy', state.capabilities.includes('battery') ? 'common.verified' : 'common.unavailable', state.capabilities.includes('battery') ? 'connected' : 'neutral'],
-    ['devices.heartCapability', 'devices.heartCapabilityCopy', state.capabilities.includes('heart_rate') ? 'common.verified' : 'common.unavailable', state.capabilities.includes('heart_rate') ? 'connected' : 'neutral'],
-    ['devices.motion', 'devices.motionCopy', state.motionEnabled ? 'common.allowed' : 'common.notRequested', state.motionEnabled ? 'connected' : 'neutral'],
-    ['devices.gatt', 'devices.gattCopy', state.capabilities.length ? 'common.inspected' : 'common.notInspected', state.capabilities.length ? 'connected' : 'neutral'],
-    ['devices.proprietary', 'devices.proprietaryCopy', 'common.unavailable', 'warning'],
-  ];
-  $('#capabilityList').innerHTML = capabilities.map(([title, copy, status, statusClass]) => `<article class="capability-card card"><h3>${t(title)}</h3><p>${t(copy)}</p><span class="status-chip ${statusClass}">${t(status)}</span></article>`).join('');
+let saveQueue = Promise.resolve();
+function saveState() {
+  const snapshot = JSON.stringify({
+    deviceName: state.deviceName, deviceId: state.deviceId,
+    records: state.records.slice(-500), lastSync: state.lastSync,
+  });
+  saveQueue = saveQueue.catch(() => {}).then(() => storage.setItem(snapshot)).then(() => true).catch(() => {
+    showToast(t('errors.storageWrite'));
+    return false;
+  });
+  return saveQueue;
 }
 
-function renderIntegrations() {
-  const items = [
-    { mark: 'MT', title: 'integrations.mindTitle', copy: 'integrations.mindCopy', status: 'integrations.notConnected', list: ['integrations.mindLine1', 'integrations.mindLine2'], action: 'integrations.setupGuide', key: 'mind' },
-    { mark: 'BD', title: 'integrations.brainTitle', copy: 'integrations.brainCopy', status: 'integrations.infoOnly', list: ['integrations.brainLine1', 'integrations.brainLine2'], action: 'integrations.viewInfo', key: 'brain' },
-    { mark: 'HP', title: 'integrations.hostTitle', copy: 'integrations.hostCopy', status: 'integrations.notConnected', list: ['integrations.hostLine1', 'integrations.hostLine2'], action: 'integrations.configureEndpoint', key: 'host' },
-  ];
-  $('#integrationList').innerHTML = items.map((item) => `<article class="integration-card card"><div class="integration-mark">${item.mark}</div><div class="card-heading"><h3>${t(item.title)}</h3><span class="status-chip neutral">${t(item.status)}</span></div><p>${t(item.copy)}</p><ul>${item.list.map((line) => `<li>${t(line)}</li>`).join('')}</ul><div class="integration-actions"><button class="outline-button" data-integration="${item.key}">${t(item.action)}</button></div></article>`).join('');
+function applySearch() {
+  const input = $('#searchInput');
+  if (!input) return;
+  const query = input.value.trim().toLowerCase();
+  const activePage = $('.page.active');
+  const items = $$('.device-card, .capability-card, .integration-card, .metric-card, .session-card, .packet-row', activePage || document);
+  let visible = 0;
+  items.forEach((item) => {
+    const match = !query || item.textContent.toLowerCase().includes(query);
+    item.hidden = !match;
+    if (match) visible += 1;
+  });
+  $('#searchStatus').textContent = query ? t('common.searchResults', { count: visible }) : '';
 }
 
-function renderCharts() {
-  const heartRecords = state.records.filter((record) => record.metric === 'heart_rate' && Number.isFinite(record.value)).slice(-24);
-  const heartChart = $('#heartChart');
-  const sleepChart = $('#sleepChart');
-  if (!heartRecords.length) {
-    heartChart.innerHTML = `<span class="chart-empty">${t('analytics.noHeartData')}</span>`;
-    $('#heartChartValue').textContent = `— ${t('metrics.bpm')}`;
-    $('#heartChartSummary').textContent = t('analytics.noHeartData');
-  } else {
-    const values = heartRecords.map((record) => record.value);
-    const min = Math.min(...values) - 2;
-    const max = Math.max(...values) + 2;
-    heartChart.innerHTML = values.map((value, index) => { const top = 92 - ((value - min) / Math.max(1, max - min)) * 78; return `<span class="chart-point" style="left:${values.length === 1 ? 50 : 3 + index * (94 / (values.length - 1))}%;top:${top}%" aria-hidden="true"></span>`; }).join('');
-    const latest = values[values.length - 1];
-    $('#heartChartValue').textContent = `${latest} ${t('metrics.bpm')}`;
-    $('#heartChartSummary').textContent = t('analytics.heartRecords', { count: values.length });
+function setPage(page, updateHash = true) {
+  const target = PAGES.includes(page) ? page : 'dashboard';
+  $$('.page').forEach((item) => item.classList.toggle('active', item.dataset.page === target));
+  $$('[data-page-target]').forEach((item) => {
+    const active = item.dataset.pageTarget === target;
+    item.classList.toggle('active', active);
+    if (active) item.setAttribute('aria-current', 'page'); else item.removeAttribute('aria-current');
+  });
+  if (updateHash && window.location.hash !== `#${target}`) window.location.hash = target;
+  document.title = t('common.documentTitle', { page: t(`nav.${target}`) });
+  const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
+  applySearch();
+}
+
+function metricCard(metric, value, quality, source) {
+  const available = Number.isFinite(value);
+  const qualityKey = ['raw', 'vendor', 'vendor_processed', 'estimated', 'derived', 'manual'].includes(quality) ? quality : 'raw';
+  const qualityClass = qualityKey === 'derived' ? 'derived' : ['vendor', 'vendor_processed', 'estimated'].includes(qualityKey) ? 'estimated' : 'raw';
+  return `<article class="metric-card card" data-metric="${metric.id}"><p class="eyebrow">${t(metric.label)}</p><h3 class="metric-value">${available ? escapeHTML(valueText(value, metric.unit)) : '—'}</h3><div class="metric-meta"><span>${escapeHTML(available ? source : t('metrics.noSource'))}</span><span class="quality ${qualityClass}">${t(available ? `quality.${qualityKey}` : 'quality.unavailable')}</span></div></article>`;
+}
+
+function renderMetrics() {
+  $('#dashboardMetrics').innerHTML = metrics.map((metric) => metricCard(metric, metric.get(), metric.id === 'heart_rate' ? 'vendor_processed' : metric.id === 'motion_intensity' ? 'derived' : 'raw', t(metric.source))).join('');
+  const latest = latestByMetric(filterRecordsByRange(state.records, state.healthRange));
+  $('#healthMetrics').innerHTML = metrics.map((metric) => {
+    const record = latest.get(metric.id);
+    return metricCard(metric, record?.value, record?.quality || 'raw', record?.source || t('metrics.noSource'));
+  }).join('');
+  $('#heroHeart').textContent = Number.isFinite(state.heart) ? String(state.heart) : '—';
+  $('#heroBattery').textContent = Number.isFinite(state.battery) ? `${state.battery}%` : '—';
+  $('#heroSignal').textContent = t('metrics.unavailable');
+  $('#heroFirmware').textContent = state.firmware || '—';
+  $('#lastSync').textContent = state.lastSync ? relativeTime(state.lastSync) : '—';
+  $('#recordCount').textContent = String(state.records.length);
+  $('#storageMeter').style.width = `${Math.min(100, state.records.length / 500 * 100)}%`;
+  applySearch();
+}
+
+const devicesUI = createDevicesUI({ state, onSearch: applySearch });
+const chartsUI = createChartsUI({ state, setText });
+const integrationsUI = createIntegrationsUI({ state, onToast: showToast, openModal: (id) => openModal(id), onRender: applySearch });
+const sessionsUI = createSessionsUI({ getRecords: () => state.records, onToast: showToast });
+const lab = createIntegrationLab({ storage: labStorage, onToast: showToast });
+const exporter = createExporter({ getState: () => state, onToast: showToast });
+const pwa = createPwa({ onToast: showToast });
+const githubUI = createGitHubUI({ onToast: showToast });
+
+function recordMetric(metric, value, unit, quality, source, provenance = {}) {
+  let record;
+  try {
+    state.recordSequence += 1;
+    record = createRecord(metric, value, unit, quality, source, state.recordSequence, Date.now(), provenance);
+  } catch {
+    state.recordSequence -= 1;
+    showToast(t('errors.invalidRecord'));
+    return;
   }
-  sleepChart.innerHTML = `<span class="chart-empty">${t('analytics.noSleepData')}</span>`;
-}
-
-function recordMetric(metric, value, unit, quality, source) {
-  if (!Number.isFinite(value)) return;
-  const timestamp = new Date().toISOString();
-  state.records.push({ id: `rec_${Date.now()}_${state.records.length + 1}`, metric, value, unit, timestamp, source, quality });
-  state.records = state.records.slice(-500);
-  state.lastSync = new Date(timestamp);
-}
-
-function parseHeartRate(event) {
-  const value = event.target.value;
-  const flags = value.getUint8(0);
-  const heart = (flags & 1) ? value.getUint16(1, true) : value.getUint8(1);
-  state.heart = heart;
-  recordMetric('heart_rate', heart, 'bpm', 'raw', state.deviceName || 'ble');
-  renderAllLive();
+  state.records = [...state.records, record].slice(-500);
+  state.lastSync = new Date(record.timestamp);
   saveState();
 }
 
-async function readOptionalCharacteristic(serviceId, characteristicId, onValue) {
-  try {
-    const service = await state.bleServer.getPrimaryService(serviceId);
-    const characteristic = await service.getCharacteristic(characteristicId);
-    const value = await characteristic.readValue();
-    onValue(value);
-    return true;
-  } catch { return false; }
+function renderAllLive() {
+  renderMetrics(); devicesUI.renderDevices(); chartsUI.renderCharts(); devicesUI.renderGattPanel(); devicesUI.setLiveStatus();
 }
-
-function decodeText(value) {
-  return new TextDecoder().decode(value).replace(/\0/g, '').trim();
+let liveFrame = 0;
+function scheduleLiveRender() {
+  if (liveFrame) return;
+  const callback = () => { liveFrame = 0; renderAllLive(); };
+  liveFrame = window.requestAnimationFrame ? window.requestAnimationFrame(callback) : setTimeout(callback, 16);
 }
-
-async function discoverDevice() {
-  state.capabilities = [];
-  const batteryFound = await readOptionalCharacteristic('battery_service', 'battery_level', (value) => {
-    state.battery = value.getUint8(0);
-    recordMetric('battery', state.battery, '%', 'raw', state.deviceName || 'ble');
-  });
-  if (batteryFound) state.capabilities.push('battery');
-  try {
-    const service = await state.bleServer.getPrimaryService('heart_rate');
-    const characteristic = await service.getCharacteristic('heart_rate_measurement');
-    state.heartCharacteristic = characteristic;
-    characteristic.addEventListener('characteristicvaluechanged', parseHeartRate);
-    await characteristic.startNotifications();
-    state.capabilities.push('heart_rate');
-  } catch { state.heartCharacteristic = null; }
-  const firmwareFound = await readOptionalCharacteristic('device_information', 'firmware_revision_string', (value) => { state.firmware = decodeText(value); });
-  if (firmwareFound) state.capabilities.push('device_information');
-  try {
-    const services = await state.bleServer.getPrimaryServices();
-    state.capabilities.push(...services.map((service) => `service:${service.uuid}`).filter((item) => !state.capabilities.includes(item)));
-  } catch { /* Browser may restrict service enumeration. */ }
-  state.lastSync = new Date();
-  renderAllLive();
-  await saveState();
-}
-
-async function scanBluetooth() {
+function bluetoothNotice(message, type) {
   const notice = $('#bluetoothNotice');
-  if (!navigator.bluetooth) {
-    notice.hidden = false; notice.className = 'notice warning'; notice.textContent = t('errors.bluetoothUnsupported'); showToast(t('errors.bluetoothUnsupported')); return;
-  }
-  try {
-    notice.hidden = false; notice.className = 'notice info'; notice.textContent = t('devices.scanning');
-    const device = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: ['battery_service', 'heart_rate', 'device_information'] });
-    state.bleDevice = device;
-    state.deviceName = device.name || t('devices.unknownDevice');
-    state.deviceId = device.id || '';
-    device.addEventListener('gattserverdisconnected', handleDisconnect);
-    if (!device.gatt) throw new Error('gatt-unavailable');
-    state.bleServer = await device.gatt.connect();
-    state.connected = true;
-    await discoverDevice();
-    notice.className = 'notice info'; notice.textContent = t('success.bluetoothConnected', { name: state.deviceName });
-    showToast(t('success.bluetoothConnected', { name: state.deviceName }));
-  } catch (error) {
-    notice.className = 'notice warning'; notice.textContent = error?.name === 'NotFoundError' ? t('errors.bluetoothCancelled') : t('errors.bluetoothFailed');
-    showToast(error?.name === 'NotFoundError' ? t('errors.bluetoothCancelled') : t('errors.bluetoothFailed'));
-  }
+  notice.hidden = !message;
+  if (!message) { notice.textContent = ''; return; }
+  notice.className = `notice ${type}`;
+  notice.textContent = message;
 }
-
-function handleDisconnect() {
-  state.connected = false; state.bleServer = null; state.heartCharacteristic = null;
-  renderAllLive(); saveState(); showToast(t('success.bluetoothDisconnected'));
-}
-
-async function disconnectBluetooth() {
-  try { if (state.bleDevice?.gatt?.connected) state.bleDevice.gatt.disconnect(); } catch { /* Already disconnected. */ }
-  handleDisconnect();
-}
-
-async function refreshDevice() {
-  if (!state.connected || !state.bleServer) { showToast(t('errors.noConnectedDevice')); return; }
-  const read = await readOptionalCharacteristic('battery_service', 'battery_level', (value) => { state.battery = value.getUint8(0); recordMetric('battery', state.battery, '%', 'raw', state.deviceName); });
-  state.lastSync = new Date(); await saveState(); renderAllLive(); showToast(read ? t('success.deviceRefreshed') : t('errors.noReadableCharacteristics'));
-}
-
-async function inspectDevice() {
-  if (!state.connected) { showToast(t('errors.noConnectedDevice')); return; }
-  showToast(t('success.inspected', { count: state.capabilities.length }));
-}
+const bluetooth = createBluetooth({ state, onUpdate: scheduleLiveRender, onRecord: recordMetric, onToast: showToast, onNotice: bluetoothNotice, onPersist: saveState });
 
 function motionHandler(event) {
-  const acceleration = event.accelerationIncludingGravity || event.acceleration;
+  const acceleration = [event.accelerationIncludingGravity, event.acceleration].find((sample) => ['x', 'y', 'z'].every((axis) => Number.isFinite(sample?.[axis])));
   if (!acceleration) return;
-  const x = Number(acceleration.x) || 0; const y = Number(acceleration.y) || 0; const z = Number(acceleration.z) || 0;
+  const { x, y, z } = acceleration;
   const magnitude = Math.sqrt(x * x + y * y + z * z);
+  if (!Number.isFinite(magnitude) || magnitude > 1000) return;
   state.motion = magnitude;
-  if (Date.now() - state.lastMotionRecord > 1500) { state.lastMotionRecord = Date.now(); recordMetric('motion_intensity', magnitude, 'm/s²', 'raw', 'phone-motion'); saveState(); renderMetrics(); }
+  if (Date.now() - state.lastMotionRecord > 1500) {
+    state.lastMotionRecord = Date.now();
+    recordMetric('motion_intensity', magnitude, 'm/s²', 'derived', 'phone-motion', { sensor: 'browser-devicemotion' });
+    scheduleLiveRender();
+  }
 }
-
 async function requestMotion() {
   try {
     if (typeof DeviceMotionEvent === 'undefined') throw new Error('unsupported');
     if (typeof DeviceMotionEvent.requestPermission === 'function' && await DeviceMotionEvent.requestPermission() !== 'granted') throw new Error('denied');
     if (!state.motionEnabled) window.addEventListener('devicemotion', motionHandler, { passive: true });
-    state.motionEnabled = true; $('#motionToggle').checked = true; $('#permissionStatus').textContent = t('common.allowed');
-    renderAllLive(); await saveState(); showToast(t('success.motionAllowed'));
-  } catch (error) { showToast(error.message === 'unsupported' ? t('errors.motionUnsupported') : t('errors.permissionDenied')); }
-}
-
-function stopMotion() { window.removeEventListener('devicemotion', motionHandler); state.motionEnabled = false; state.motion = null; saveState(); renderAllLive(); }
-
-function requestLocation() {
-  if (!navigator.geolocation) { showToast(t('errors.locationUnsupported')); return; }
-  if (state.locationWatch !== null) { navigator.geolocation.clearWatch(state.locationWatch); state.locationWatch = null; state.locationEnabled = false; $('#locationToggle').checked = false; saveState(); showToast(t('success.locationStopped')); return; }
-  state.locationWatch = navigator.geolocation.watchPosition(() => { state.locationEnabled = true; $('#locationToggle').checked = true; $('#permissionStatus').textContent = t('common.allowed'); saveState(); renderAllLive(); }, () => showToast(t('errors.permissionDenied')), { enableHighAccuracy: false, maximumAge: 30000, timeout: 7000 });
-}
-
-function exportSnapshot() {
-  const snapshot = { app: 'RingWatch Pro', exportedAt: new Date().toISOString(), device: { name: state.deviceName || null, id: state.deviceId || null, firmware: state.firmware || null, capabilities: state.capabilities }, records: state.records, privacy: 'Captured locally; no simulated records.' };
-  try {
-    const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = 'ringwatch-telemetry-snapshot.json'; link.click(); URL.revokeObjectURL(url); showToast(t('success.exported'));
-  } catch { showToast(t('errors.exportFailed')); }
-}
-
-function installPwa() {
-  if (!window.deferredInstallPrompt) { showToast(t('common.installHint')); return; }
-  window.deferredInstallPrompt.prompt(); window.deferredInstallPrompt.userChoice.catch(() => {}); window.deferredInstallPrompt = null; $('#installButton').hidden = true;
-}
-
-function renderAllLive() { renderMetrics(); renderDevices(); renderCharts(); setLiveStatus(); }
-
-function validRepo(repo) { return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo); }
-function githubApiUrl(path) { return `https://api.github.com${path}`; }
-
-async function githubRequest(path, options = {}) {
-  if (!state.githubToken) throw new Error(t('github.notAuthenticated'));
-  const response = await fetch(githubApiUrl(path), { ...options, headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${state.githubToken}`, 'X-GitHub-Api-Version': '2022-11-28', ...(options.headers || {}) } });
-  if (!response.ok) {
-    let message = `${response.status} ${response.statusText}`;
-    try { const body = await response.json(); if (body.message) message = body.message; } catch { /* Non-JSON error. */ }
-    throw new Error(message);
-  }
-  return response.status === 204 ? null : response.json();
-}
-
-function githubRepoValue() { return $('#githubRepo').value.trim(); }
-function githubBranchValue() { return $('#githubBranch').value.trim() || 'main'; }
-function setGitHubStatus(element, message, error = false) { element.textContent = message; element.className = `status-line${error ? ' error-text' : ''}`; }
-function setGitHubReady(ready) { $('#githubPushButton').disabled = !ready; $('#githubPagesButton').disabled = !ready; $('#githubDisconnectButton').hidden = !ready; $('#githubConnectButton').textContent = t(ready ? 'github.revalidate' : 'github.authenticate'); }
-
-async function authenticateGitHub() {
-  const token = $('#githubToken').value.trim(); const repo = githubRepoValue(); const branch = githubBranchValue();
-  if (!token) { setGitHubStatus($('#githubAuthStatus'), t('github.tokenRequired'), true); return; }
-  if (!validRepo(repo)) { setGitHubStatus($('#githubAuthStatus'), t('github.invalidRepo'), true); return; }
-  state.githubToken = token; state.githubRepo = repo; state.githubBranch = branch;
-  setGitHubStatus($('#githubAuthStatus'), t('github.validating'));
-  try {
-    const user = await githubRequest('/user');
-    await githubRequest(`/repos/${repo}`);
-    state.githubUser = user;
-    $('#githubChip').className = 'status-chip connected'; $('#githubChip').textContent = t('github.authenticatedAs', { name: user.login });
-    setGitHubReady(true); setGitHubStatus($('#githubAuthStatus'), t('github.authenticatedCopy', { name: user.login }));
-    showToast(t('success.githubAuthenticated'));
+    state.motionEnabled = true;
+    $('#motionToggle').checked = true;
+    renderAllLive();
+    showToast(t('success.motionAllowed'));
   } catch (error) {
-    state.githubToken = ''; state.githubUser = null; setGitHubReady(false); setGitHubStatus($('#githubAuthStatus'), t('github.apiError', { message: error.message }), true); showToast(t('errors.githubAuth'));
+    window.removeEventListener('devicemotion', motionHandler);
+    state.motionEnabled = false; state.motion = null;
+    $('#motionToggle').checked = false;
+    renderAllLive();
+    showToast(t(error.message === 'unsupported' ? 'errors.motionUnsupported' : 'errors.permissionDenied'));
   }
 }
-
-function disconnectGitHub() {
-  state.githubToken = ''; state.githubUser = null; $('#githubToken').value = ''; $('#githubChip').className = 'status-chip neutral'; $('#githubChip').textContent = t('github.notAuthenticated'); setGitHubReady(false); setGitHubStatus($('#githubAuthStatus'), t('github.disconnected')); setGitHubStatus($('#githubActionStatus'), ''); $('#githubPagesLink').hidden = true; showToast(t('success.githubDisconnected'));
+function stopMotion() {
+  window.removeEventListener('devicemotion', motionHandler);
+  state.motionEnabled = false; state.motion = null;
+  $('#motionToggle').checked = false;
+  renderAllLive();
 }
-
-async function readWorkspaceFiles() {
-  const files = [];
-  for (const path of GITHUB_FILES) {
-    const response = await fetch(path, { cache: 'no-store' });
-    if (!response.ok) throw new Error(`${path}: ${response.status}`);
-    files.push({ path, content: await response.text() });
+let locationGeneration = 0;
+function stopLocation() {
+  locationGeneration += 1;
+  if (state.locationWatch !== null && navigator.geolocation) navigator.geolocation.clearWatch(state.locationWatch);
+  state.locationWatch = null; state.locationEnabled = false;
+  $('#locationToggle').checked = false;
+  renderAllLive();
+}
+function requestLocation() {
+  if (!$('#locationToggle').checked) { stopLocation(); return; }
+  if (state.locationWatch !== null) return;
+  if (!navigator.geolocation) {
+    $('#locationToggle').checked = false;
+    showToast(t('errors.locationUnsupported'));
+    return;
   }
-  return files;
-}
-
-async function pushAllFiles() {
-  if (!state.githubToken) { showToast(t('github.notAuthenticated')); return; }
-  const button = $('#githubPushButton'); button.disabled = true; setGitHubStatus($('#githubActionStatus'), t('github.readingFiles'));
+  const generation = ++locationGeneration;
   try {
-    const repo = state.githubRepo; const branch = state.githubBranch; const files = await readWorkspaceFiles();
-    const ref = await githubRequest(`/repos/${repo}/git/ref/heads/${encodeURIComponent(branch)}`);
-    const headSha = ref.object.sha; const commit = await githubRequest(`/repos/${repo}/git/commits/${headSha}`);
-    const tree = [];
-    for (const file of files) {
-      setGitHubStatus($('#githubActionStatus'), t('github.uploadingFile', { path: file.path }));
-      const blob = await githubRequest(`/repos/${repo}/git/blobs`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: file.content, encoding: 'utf-8' }) });
-      tree.push({ path: file.path, mode: '100644', type: 'blob', sha: blob.sha });
-    }
-    const newTree = await githubRequest(`/repos/${repo}/git/trees`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ base_tree: commit.tree.sha, tree }) });
-    const message = $('#githubCommitMessage').value.trim() || t('github.defaultCommit');
-    const newCommit = await githubRequest(`/repos/${repo}/git/commits`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message, tree: newTree.sha, parents: [headSha] }) });
-    await githubRequest(`/repos/${repo}/git/refs/heads/${encodeURIComponent(branch)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sha: newCommit.sha, force: false }) });
-    setGitHubStatus($('#githubActionStatus'), t('github.commitSuccess', { sha: newCommit.sha.slice(0, 7) })); showToast(t('success.githubCommitted'));
-  } catch (error) { setGitHubStatus($('#githubActionStatus'), t('github.apiError', { message: error.message }), true); showToast(t('errors.githubCommit')); }
-  finally { button.disabled = false; }
+    state.locationWatch = navigator.geolocation.watchPosition(() => {
+      if (generation !== locationGeneration || state.locationEnabled) return;
+      state.locationEnabled = true;
+      renderAllLive();
+      showToast(t('success.locationAllowed'));
+    }, (error) => {
+      if (generation !== locationGeneration) return;
+      stopLocation();
+      showToast(t(error?.code === 1 ? 'errors.permissionDenied' : 'errors.locationFailed'));
+    }, { enableHighAccuracy: false, maximumAge: 30000, timeout: 7000 });
+  } catch { stopLocation(); showToast(t('errors.permissionDenied')); }
 }
 
-async function deployGitHubPages() {
-  if (!state.githubToken) { showToast(t('github.notAuthenticated')); return; }
-  const button = $('#githubPagesButton'); button.disabled = true; setGitHubStatus($('#githubActionStatus'), t('github.pagesWorking'));
-  try {
-    const payload = { source: { branch: state.githubBranch, path: '/' } };
-    try { await githubRequest(`/repos/${state.githubRepo}/pages`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }); }
-    catch (error) { if (!/already (exists|enabled)|custom domain/i.test(error.message)) throw error; await githubRequest(`/repos/${state.githubRepo}/pages`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }); }
-    const [owner, repoName] = state.githubRepo.split('/'); const url = `https://${owner}.github.io/${repoName}/`;
-    const link = $('#githubPagesLink'); link.href = url; link.textContent = t('github.openPages', { url }); link.hidden = false; setGitHubStatus($('#githubActionStatus'), t('github.pagesSuccess')); showToast(t('success.githubPages'));
-  } catch (error) { setGitHubStatus($('#githubActionStatus'), t('github.apiError', { message: error.message }), true); showToast(t('errors.githubPages')); }
-  finally { button.disabled = false; }
+let lastFocus = null;
+function openModal(id) {
+  const modal = $(`#${id}`);
+  if (!modal) return;
+  lastFocus = document.activeElement;
+  modal.hidden = false;
+  $('.app-shell').inert = true;
+  $('.bottom-nav').inert = true;
+  $('.close-button', modal)?.focus();
 }
-
-function renderGitHubFiles() { $('#githubFileList').innerHTML = GITHUB_FILES.map((path) => `<span class="github-file">${escapeHTML(path)}</span>`).join(''); }
+function closeModal(id) {
+  const modal = $(`#${id}`);
+  if (!modal || modal.hidden) return;
+  modal.dispatchEvent(new CustomEvent('integrationclose'));
+  modal.hidden = true;
+  $('.app-shell').inert = false;
+  $('.bottom-nav').inert = false;
+  if (lastFocus?.isConnected) lastFocus.focus();
+  lastFocus = null;
+}
 
 function bindEvents() {
   document.addEventListener('click', (event) => {
     const pageButton = event.target.closest('[data-page-target]');
-    if (pageButton) { setPage(pageButton.dataset.pageTarget); const close = pageButton.dataset.close; if (close) $(`#${close}`).hidden = true; }
-    const closeButton = event.target.closest('[data-close]'); if (closeButton) $(`#${closeButton.dataset.close}`).hidden = true;
+    if (pageButton) {
+      setPage(pageButton.dataset.pageTarget);
+      if (pageButton.dataset.close) closeModal(pageButton.dataset.close);
+    } else {
+      const closeButton = event.target.closest('[data-close]');
+      if (closeButton) closeModal(closeButton.dataset.close);
+    }
+    if (event.target.classList.contains('modal-backdrop')) closeModal(event.target.id);
     const action = event.target.closest('[data-device-action]');
-    if (action) { const type = action.dataset.deviceAction; if (type === 'scan') scanBluetooth(); else if (type === 'sync') refreshDevice(); else if (type === 'disconnect') disconnectBluetooth(); else if (type === 'inspect') inspectDevice(); }
-    const integration = event.target.closest('[data-integration]'); if (integration) showToast(t(`integrations.${integration.dataset.integration}Toast`));
+    if (action && !action.disabled) {
+      const handlers = { scan: bluetooth.scan, sync: bluetooth.refresh, disconnect: bluetooth.disconnect, inspect: bluetooth.inspect, 'reset-energy': bluetooth.resetEnergy };
+      Promise.resolve(handlers[action.dataset.deviceAction]?.()).catch(() => showToast(t('errors.deviceAction')));
+    }
   });
-  $('#refreshButton')?.addEventListener('click', refreshDevice); $('#bluetoothButton')?.addEventListener('click', scanBluetooth); $('#sensorButton')?.addEventListener('click', requestMotion); $('#sensorButtonTwo')?.addEventListener('click', requestMotion);
-  $('#motionToggle')?.addEventListener('change', (event) => event.target.checked ? requestMotion() : stopMotion()); $('#locationToggle')?.addEventListener('change', requestLocation); $('#exportButton')?.addEventListener('click', exportSnapshot); $('#installButton')?.addEventListener('click', installPwa);
-  $('#notificationButton')?.addEventListener('click', () => showToast(t('common.noNotifications'))); $('#profileButton')?.addEventListener('click', () => { $('#profileMenu').hidden = false; });
-  $$('[data-range], [data-analytics-range]').forEach((button) => button.addEventListener('click', () => { const group = button.dataset.range ? '[data-range]' : '[data-analytics-range]'; $$(group).forEach((item) => item.classList.remove('active')); button.classList.add('active'); showToast(t('success.rangeChanged', { range: button.textContent })); }));
-  $('#clearButton')?.addEventListener('click', async () => { state.records = []; await saveState(); renderAllLive(); showToast(t('success.cleared')); });
-  $('#searchInput')?.addEventListener('input', (event) => { const query = event.target.value.trim().toLowerCase(); $$('#deviceList .device-card').forEach((card) => { card.hidden = Boolean(query) && !card.textContent.toLowerCase().includes(query); }); });
-  $('#githubConnectButton')?.addEventListener('click', authenticateGitHub); $('#githubDisconnectButton')?.addEventListener('click', disconnectGitHub); $('#githubPushButton')?.addEventListener('click', pushAllFiles); $('#githubPagesButton')?.addEventListener('click', deployGitHubPages);
-}
-
-function initPwa() {
-  window.addEventListener('beforeinstallprompt', (event) => { event.preventDefault(); window.deferredInstallPrompt = event; $('#installButton').hidden = false; });
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('service-worker.js').catch(() => {});
+  $('#refreshButton').addEventListener('click', () => bluetooth.refresh().catch(() => showToast(t('errors.deviceAction'))));
+  $('#bluetoothButton').addEventListener('click', () => bluetooth.scan().catch(() => showToast(t('errors.bluetoothFailed'))));
+  $('#sensorButton').addEventListener('click', requestMotion);
+  $('#sensorButtonTwo').addEventListener('click', requestMotion);
+  $('#motionToggle').addEventListener('change', (event) => event.target.checked ? requestMotion() : stopMotion());
+  $('#locationToggle').addEventListener('change', requestLocation);
+  $('#exportButton').addEventListener('click', exporter.exportSnapshot);
+  $('#notificationButton').addEventListener('click', () => showToast(t('common.noNotifications')));
+  $('#profileButton').addEventListener('click', () => openModal('profileMenu'));
+  $('#moreButton').addEventListener('click', () => openModal('moreMenu'));
+  $$('[data-range], [data-analytics-range]').forEach((button) => button.addEventListener('click', () => {
+    const analytics = Boolean(button.dataset.analyticsRange);
+    const group = analytics ? '[data-analytics-range]' : '[data-range]';
+    $$(group).forEach((item) => { item.classList.remove('active'); item.setAttribute('aria-pressed', 'false'); });
+    button.classList.add('active'); button.setAttribute('aria-pressed', 'true');
+    if (analytics) { state.analyticsRange = button.dataset.analyticsRange; chartsUI.renderCharts(); }
+    else { state.healthRange = button.dataset.range; renderMetrics(); }
+  }));
+  $('#clearButton').addEventListener('click', async () => {
+    if (!state.records.length) { showToast(t('common.noRecords')); return; }
+    if (!window.confirm(t('settings.clearConfirm'))) return;
+    const previous = { records: state.records, recordSequence: state.recordSequence, lastSync: state.lastSync };
+    state.records = []; state.recordSequence = 0; state.lastSync = null;
+    if (await saveState()) { renderAllLive(); showToast(t('success.cleared')); }
+    else { Object.assign(state, previous); renderAllLive(); }
+  });
+  $('#searchInput').addEventListener('input', applySearch);
+  githubUI.bind(); integrationsUI.bind(); sessionsUI.bind();
+  lab.bind(() => state.records, () => ({ name: state.deviceName, id: state.deviceId }));
+  window.addEventListener('hashchange', () => setPage(window.location.hash.slice(1), false));
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') $$('.modal-backdrop:not([hidden])').forEach((modal) => closeModal(modal.id));
+    if (event.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { event.preventDefault(); $('#searchInput').focus(); }
+    if (event.key === 'Tab') {
+      const modal = $('.modal-backdrop:not([hidden])');
+      if (!modal) return;
+      const focusable = $$('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href]', modal).filter((item) => item.getClientRects().length > 0);
+      const first = focusable[0]; const last = focusable.at(-1);
+      if (!modal.contains(document.activeElement)) { event.preventDefault(); first?.focus(); }
+      else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    window.removeEventListener('devicemotion', motionHandler);
+    if (state.locationWatch !== null && navigator.geolocation) navigator.geolocation.clearWatch(state.locationWatch);
+    state.motionEnabled = false; state.locationEnabled = false; state.locationWatch = null;
+    if (liveFrame) window.cancelAnimationFrame ? window.cancelAnimationFrame(liveFrame) : clearTimeout(liveFrame);
+    integrationsUI.cancelProbe(); lab.cancel(); bluetooth.handleDisconnect(false);
+  });
 }
 
 async function init() {
+  await initI18n();
   await loadState();
-  state.motionEnabled = false; state.locationEnabled = false; state.locationWatch = null;
-  bindEvents(); renderGitHubFiles(); renderIntegrations(); renderAllLive(); initPwa();
-  $('#motionToggle').checked = false; $('#locationToggle').checked = false;
-  const initialPage = window.location.hash.replace('#', ''); if (initialPage && $(`#page-${initialPage}`)) setPage(initialPage);
-  window.setInterval(() => { if (state.lastSync) { $('#lastSync').textContent = relativeTime(state.lastSync); } }, 30000);
+  bindEvents();
+  await Promise.all([sessionsUI.load(), lab.load()]);
+  githubUI.renderFiles(); integrationsUI.render(); renderAllLive(); pwa.init();
+  $$('[data-range], [data-analytics-range]').forEach((button) => button.setAttribute('aria-pressed', String(button.classList.contains('active'))));
+  setPage(window.location.hash.slice(1) || 'dashboard', false);
+  const timer = setInterval(() => { if (state.lastSync) $('#lastSync').textContent = relativeTime(state.lastSync); }, 30000);
+  window.addEventListener('pagehide', () => clearInterval(timer), { once: true });
 }
-
-document.addEventListener('DOMContentLoaded', init);
+function reportBootError(error) {
+  console.error('RingWatch Pro initialization failed', error);
+  showToast(t('errors.boot'));
+  const status = $('#labStatus');
+  if (status) status.textContent = `${t('errors.boot')} ${error?.message || ''}`.slice(0, 300);
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => init().catch(reportBootError), { once: true });
+else init().catch(reportBootError);
