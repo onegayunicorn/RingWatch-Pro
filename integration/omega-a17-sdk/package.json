@@ -1,0 +1,14 @@
+{
+  "name": "omega-a17-sdk",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Portable, zero-dependency browser SDK for Omega A17 local bridge, inference, drivers, and sensors.",
+  "exports": {
+    ".": "./index.js",
+    "./bootstrap": "./bootstrap.js"
+  },
+  "scripts": {
+    "test": "vitest run"
+  }
+}

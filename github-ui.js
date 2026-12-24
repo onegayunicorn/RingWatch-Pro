@@ -8,6 +8,19 @@ export const GITHUB_FILES = [
   'manifest.webmanifest', 'service-worker.js', 'locales/en.json', 'icon.svg',
   'backend/README.md', 'backend/bin/init-db.php', 'backend/public/ingest.php',
   'android-bridge/README.md', 'android-bridge/BridgeForegroundService.kt',
+  'roadmap.md', 'build-all.sh', 'scripts/build-all.sh',
+  'integration/omega-a17-sdk/SKILL.md', 'integration/omega-a17-sdk/INTEGRATION-PROMPT.md',
+  'integration/omega-a17-sdk/README.md', 'integration/omega-a17-sdk/package.json',
+  'integration/omega-a17-sdk/index.js', 'integration/omega-a17-sdk/bootstrap.js',
+  'integration/omega-a17-sdk/transport.js', 'integration/omega-a17-sdk/bridge-client.js',
+  'integration/omega-a17-sdk/inference-client.js', 'integration/omega-a17-sdk/prompt-helper.js',
+  'integration/omega-a17-sdk/drivers/driver-registry.js',
+  'integration/omega-a17-sdk/drivers/bridge-driver.js',
+  'integration/omega-a17-sdk/drivers/inference-driver.js',
+  'integration/omega-a17-sdk/drivers/storage-driver.js',
+  'integration/omega-a17-sdk/sensors/sensor-hub.js',
+  'integration/omega-a17-sdk/sensors/web-sensors.js',
+  'integration/omega-a17-sdk/examples/webapp.js', 'integration/omega-a17-sdk/sdk.test.js',
 ];
 
 const $ = (selector) => document.querySelector(selector);
