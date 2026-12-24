@@ -8,6 +8,7 @@ import { createDevicesUI } from './devices-ui.js';
 import { createChartsUI } from './charts-ui.js';
 import { createSessionsUI } from './sessions.js';
 import { createIntegrationLab } from './integration-lab.js';
+import { createBridgePoller } from './bridge-poller.js';
 import { createExporter } from './export.js';
 import { createPwa } from './pwa.js';
 
@@ -23,6 +24,7 @@ const state = {
   capabilities: [], bleDevice: null, bleServer: null, heartCharacteristic: null,
   heartControlPoint: null, gattSnapshot: [], vendorNotifications: [], deviceProfile: 'unknown',
   lastMotionRecord: 0, recordSequence: 0, healthRange: 'today', analyticsRange: '7d', hostPilot: null,
+  bridge: null, bridgePoller: null,
 };
 
 const metrics = [
@@ -157,6 +159,73 @@ const lab = createIntegrationLab({ storage: labStorage, onToast: showToast });
 const exporter = createExporter({ getState: () => state, onToast: showToast });
 const pwa = createPwa({ onToast: showToast });
 const githubUI = createGitHubUI({ onToast: showToast });
+
+function bridgeState(messageKey, chipClass = 'neutral') {
+  const chip = $('#bridgeChip');
+  const status = $('#bridgeStatus');
+  if (!chip || !status) return;
+  chip.className = `status-chip ${chipClass}`;
+  chip.removeAttribute('data-i18n');
+  chip.textContent = t(messageKey);
+  status.textContent = t(messageKey);
+}
+
+function stopBridge() {
+  state.bridgePoller?.stop();
+  state.bridgePoller = null;
+  state.bridge = null;
+  $('#bridgeStartButton').hidden = false;
+  $('#bridgeStopButton').hidden = true;
+  $('#bridgeEndpoint').disabled = false;
+  $('#bridgePacket').hidden = true;
+  $('#bridgePacket').replaceChildren();
+  bridgeState('bridge.off');
+}
+
+function renderBridgePacket(packet) {
+  const panel = $('#bridgePacket');
+  if (!panel) return;
+  panel.hidden = false;
+  panel.replaceChildren();
+  const row = document.createElement('article');
+  row.className = 'packet-row';
+  const copy = document.createElement('div');
+  const title = document.createElement('strong');
+  title.textContent = `${packet.service_uuid} · ${packet.char_uuid}`;
+  const detail = document.createElement('small');
+  detail.textContent = `${t('bridge.rawUnverified')} · ${packet.raw_hex.slice(0, 64)}${packet.raw_hex.length > 64 ? '…' : ''}`;
+  copy.append(title, detail);
+  const badge = document.createElement('span');
+  badge.className = 'status-chip warning';
+  badge.textContent = t('bridge.rawUnverified');
+  row.append(copy, badge);
+  panel.append(row);
+}
+
+function startBridge() {
+  state.bridgePoller?.stop();
+  try {
+    const endpoint = $('#bridgeEndpoint').value;
+    $('#bridgeStartButton').hidden = true;
+    $('#bridgeStopButton').hidden = false;
+    $('#bridgeEndpoint').disabled = true;
+    bridgeState('bridge.starting');
+    state.bridgePoller = createBridgePoller({
+      endpoint,
+      onState: (next) => {
+        if (next.status === 'CONNECTED') bridgeState('bridge.connected', 'connected');
+        else if (next.status === 'AWAITING') bridgeState('bridge.awaiting', 'connected');
+        else if (next.status === 'DEGRADED') bridgeState('bridge.degraded', 'warning');
+        else bridgeState(next.error || 'bridge.disconnected', 'neutral');
+      },
+      onPacket: (packet) => { state.bridge = packet; renderBridgePacket(packet); },
+      onError: (key) => showToast(t(key)),
+    });
+  } catch {
+    stopBridge();
+    showToast(t('errors.bridgeEndpoint'));
+  }
+}
 
 function recordMetric(metric, value, unit, quality, source, provenance = {}) {
   let record;
@@ -323,6 +392,8 @@ function bindEvents() {
     else { Object.assign(state, previous); renderAllLive(); }
   });
   $('#searchInput').addEventListener('input', applySearch);
+  $('#bridgeStartButton').addEventListener('click', startBridge);
+  $('#bridgeStopButton').addEventListener('click', stopBridge);
   githubUI.bind(); integrationsUI.bind(); sessionsUI.bind();
   lab.bind(() => state.records, () => ({ name: state.deviceName, id: state.deviceId }));
   window.addEventListener('hashchange', () => setPage(window.location.hash.slice(1), false));
@@ -345,6 +416,8 @@ function bindEvents() {
     state.motionEnabled = false; state.locationEnabled = false; state.locationWatch = null;
     if (liveFrame) window.cancelAnimationFrame ? window.cancelAnimationFrame(liveFrame) : clearTimeout(liveFrame);
     integrationsUI.cancelProbe(); lab.cancel(); bluetooth.handleDisconnect(false);
+    state.bridgePoller?.stop();
+    state.bridgePoller = null;
   });
 }
 

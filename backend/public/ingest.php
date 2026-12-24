@@ -55,6 +55,70 @@ try {
 }
 if (!is_array($data)) respond(400, ['error' => 'invalid_json']);
 
+if (array_key_exists('schema_version', $data)) {
+    if ($data['schema_version'] !== '1.0.0') {
+        respond(422, ['error' => 'invalid_schema', 'message' => 'Unsupported schema version']);
+    }
+    $gates = $data['gates'] ?? null;
+    if (!is_array($gates) || ($gates['simulated_data_allowed'] ?? null) !== false || ($gates['verified_decoder'] ?? null) !== false) {
+        respond(403, ['error' => 'policy_violation', 'message' => 'Unverified bridge envelopes must disable simulation and decoding']);
+    }
+    if (($data['mode'] ?? null) !== 'live') {
+        respond(422, ['error' => 'invalid_schema', 'message' => 'Bridge mode must be live']);
+    }
+    $captured = $data['captured_at_ms'] ?? null;
+    if (!is_int($captured) || $captured < 1 || $captured > PHP_INT_MAX) {
+        respond(422, ['error' => 'invalid_field', 'message' => 'captured_at_ms is invalid']);
+    }
+    $idle = ($data['packet_id'] ?? null) === 'init-0' && $captured === 0;
+    if ($idle) respond(202, ['status' => 'ignored', 'reason' => 'no_frame_yet']);
+    $metrics = $data['metrics'] ?? null;
+    if (!is_array($metrics)) respond(422, ['error' => 'invalid_schema', 'message' => 'metrics are required']);
+    foreach (['heart_rate_bpm', 'spo2_pct', 'ecg_mv', 'eeg_index'] as $metricKey) {
+        $metric = $metrics[$metricKey] ?? null;
+        if (!is_array($metric) || ($metric['status'] ?? null) !== 'UNAVAILABLE' || ($metric['value'] ?? 'missing') !== null) {
+            respond(422, ['error' => 'policy_violation', 'message' => "{$metricKey} must be UNAVAILABLE"]);
+        }
+    }
+    $gatt = $data['gatt'] ?? null;
+    if (!is_array($gatt) || ($gatt['direction'] ?? null) !== 'notify'
+        || !is_string($gatt['raw_hex'] ?? null) || !preg_match('/^[0-9a-fA-F]{2,512}$/', $gatt['raw_hex'])
+        || !is_string($gatt['service_uuid'] ?? null) || strlen($gatt['service_uuid']) > 64
+        || !is_string($gatt['char_uuid'] ?? null) || strlen($gatt['char_uuid']) > 64) {
+        respond(422, ['error' => 'invalid_field', 'message' => 'gatt evidence is invalid']);
+    }
+    $sourceInfo = $data['source'] ?? null;
+    $bridgeName = is_array($sourceInfo) && is_string($sourceInfo['bridge'] ?? null) ? $sourceInfo['bridge'] : 'android-bridge';
+    $deviceName = is_array($sourceInfo) && is_string($sourceInfo['device_name'] ?? null) ? $sourceInfo['device_name'] : null;
+    $data = [
+        'event_time' => (new DateTimeImmutable('@' . intdiv($captured, 1000)))->setTimezone(new DateTimeZone('UTC'))->format(DateTimeInterface::ATOM),
+        'source' => 'android_bridge_raw',
+        'device_id' => $deviceName,
+        'packet_id' => $data['packet_id'] ?? null,
+        'heart_rate_bpm' => null,
+        'spo2_percent' => null,
+        'motion_g' => null,
+        'battery_percent' => null,
+        'steps' => null,
+        'sleep_duration_hours' => null,
+        'rssi_dbm' => null,
+        'signal_quality' => 'unknown',
+        'quality' => 'raw',
+        'provenance' => [[
+            'record_id' => $bridgeName,
+            'metric' => 'raw_gatt',
+            'unit' => 'hex',
+            'quality' => 'raw',
+            'source' => 'aidl+gatt',
+            'sensor' => $gatt['service_uuid'],
+            'characteristic_uuid' => $gatt['char_uuid'],
+            'raw_hex' => $gatt['raw_hex'],
+            'firmware' => null,
+        ]],
+        'is_test_data' => false,
+    ];
+}
+
 function optionalNumber(array $data, string $key): ?float {
     if (!array_key_exists($key, $data) || $data[$key] === null) return null;
     if (!is_int($data[$key]) && !is_float($data[$key])) {

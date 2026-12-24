@@ -1,4 +1,19 @@
 {
+  "bridge": {
+    "eyebrow": "ANDROID BRIDGE / LOOPBACK",
+    "title": "Optional native bridge",
+    "off": "Not started",
+    "starting": "Starting…",
+    "connected": "Bridge connected",
+    "awaiting": "Bridge connected · awaiting raw frame",
+    "degraded": "Bridge degraded",
+    "disconnected": "Bridge disconnected",
+    "rawUnverified": "RAW_UNVERIFIED",
+    "copy": "A local Android service can expose verified SDK/GATT events at 127.0.0.1:8080. This browser only reads raw/unavailable envelopes; it never decodes or simulates vitals.",
+    "endpoint": "Loopback telemetry URL",
+    "start": "Start bridge polling",
+    "stop": "Stop bridge polling"
+  },
   "nav": {
     "localFirst": "LOCAL FIRST",
     "dashboard": "Dashboard",
@@ -449,6 +464,10 @@
     "unavailable": "UNAVAILABLE"
   },
   "errors": {
+    "bridgeEndpoint": "Use a loopback URL such as http://127.0.0.1:8080/telemetry. A secure page cannot fetch insecure HTTP.",
+    "bridgeMixedContent": "A secure page cannot fetch insecure HTTP. Open the PWA from localhost or use HTTPS.",
+    "bridgeTimeout": "The Android bridge did not respond in time. Check that the foreground service is running.",
+    "bridgeNetwork": "The Android bridge could not be reached. Check the service, port, and loopback address.",
     "storageRead": "Could not read local captured data.",
     "storageWrite": "Could not save locally. The current view is still available.",
     "bluetoothUnsupported": "Web Bluetooth is not available in this browser.",

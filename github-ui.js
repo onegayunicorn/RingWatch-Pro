@@ -4,9 +4,10 @@ import { GitHubClient } from './github.js';
 export const GITHUB_FILES = [
   'index.html', 'styles.css', 'main.js', 'i18n.js', 'storage.js', 'github.js', 'github-ui.js',
   'bluetooth.js', 'telemetry.js', 'integrations.js', 'integrations-ui.js', 'devices-ui.js',
-  'charts-ui.js', 'sessions.js', 'ingestion.js', 'integration-lab.js', 'export.js', 'pwa.js',
+  'charts-ui.js', 'sessions.js', 'ingestion.js', 'integration-lab.js', 'bridge-poller.js', 'export.js', 'pwa.js',
   'manifest.webmanifest', 'service-worker.js', 'locales/en.json', 'icon.svg',
   'backend/README.md', 'backend/bin/init-db.php', 'backend/public/ingest.php',
+  'android-bridge/README.md', 'android-bridge/BridgeForegroundService.kt',
 ];
 
 const $ = (selector) => document.querySelector(selector);

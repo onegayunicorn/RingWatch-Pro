@@ -3,7 +3,7 @@ const APP_SHELL = [
   './', './index.html', './styles.css', './main.js', './i18n.js', './storage.js',
   './github.js', './github-ui.js', './bluetooth.js', './telemetry.js',
   './integrations.js', './integrations-ui.js', './devices-ui.js', './charts-ui.js',
-  './sessions.js', './ingestion.js', './integration-lab.js', './export.js', './pwa.js',
+  './sessions.js', './ingestion.js', './integration-lab.js', './bridge-poller.js', './export.js', './pwa.js',
   './manifest.webmanifest', './locales/en.json', './icon.svg',
 ];
 
